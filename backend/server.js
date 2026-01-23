@@ -7,7 +7,7 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 
 // Passcode for accessing the league (set via environment variable in production)
-const PASSCODE = process.env.PASSCODE || 'imanoob';
+const PASSCODE = process.env.PASSCODE || 'CHANGE_ME_IN_ENV';
 
 app.use(cors());
 app.use(express.json());

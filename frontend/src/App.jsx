@@ -51,7 +51,8 @@ function App() {
         setIsAuthenticated(false)
       }
     } catch (e) {
-      setError('Connection error')
+      console.error('Connection error:', e)
+      setError(`Connection error: ${e.message}. API: ${API_BASE}`)
     }
   }
 
