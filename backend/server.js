@@ -1,30 +1,26 @@
 const express = require('express');
 const cors = require('cors');
-const fs = require('fs');
-const path = require('path');
+const { createClient } = require('@supabase/supabase-js');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
-// Passcode for accessing the league (set via environment variable in production)
+// Passcode for accessing the league
 const PASSCODE = process.env.PASSCODE || 'CHANGE_ME_IN_ENV';
+
+// Supabase setup
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_KEY;
+
+if (!supabaseUrl || !supabaseKey) {
+  console.error('Missing SUPABASE_URL or SUPABASE_KEY environment variables');
+  process.exit(1);
+}
+
+const supabase = createClient(supabaseUrl, supabaseKey);
 
 app.use(cors());
 app.use(express.json());
-
-// Data file paths
-const DATA_DIR = path.join(__dirname, 'data');
-const PLAYERS_FILE = path.join(DATA_DIR, 'players.json');
-const MATCHES_FILE = path.join(DATA_DIR, 'matches.json');
-
-// Helper functions
-function readJSON(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
-}
-
-function writeJSON(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
-}
 
 // Auth middleware
 function requirePasscode(req, res, next) {
@@ -46,121 +42,141 @@ app.post('/api/auth/verify', (req, res) => {
 });
 
 // Get all players
-app.get('/api/players', requirePasscode, (req, res) => {
-  const players = readJSON(PLAYERS_FILE);
-  res.json(players);
+app.get('/api/players', requirePasscode, async (req, res) => {
+  const { data, error } = await supabase
+    .from('players')
+    .select('*')
+    .order('id');
+
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
 });
 
-// Add a new player (self-registration)
-app.post('/api/players', requirePasscode, (req, res) => {
+// Add a new player
+app.post('/api/players', requirePasscode, async (req, res) => {
   const { name, emoji } = req.body;
 
   if (!name || !name.trim()) {
     return res.status(400).json({ error: 'Name is required' });
   }
 
-  const players = readJSON(PLAYERS_FILE);
-
   // Check for duplicate names
-  if (players.some(p => p.name.toLowerCase() === name.trim().toLowerCase())) {
+  const { data: existing } = await supabase
+    .from('players')
+    .select('id')
+    .ilike('name', name.trim());
+
+  if (existing && existing.length > 0) {
     return res.status(400).json({ error: 'That name is already taken' });
   }
 
-  const newPlayer = {
-    id: Date.now(),
-    name: name.trim(),
-    emoji: emoji || '🎾'
-  };
+  const { data, error } = await supabase
+    .from('players')
+    .insert([{ name: name.trim(), emoji: emoji || '🎾' }])
+    .select()
+    .single();
 
-  players.push(newPlayer);
-  writeJSON(PLAYERS_FILE, players);
-
-  res.status(201).json(newPlayer);
+  if (error) return res.status(500).json({ error: error.message });
+  res.status(201).json(data);
 });
 
 // Get all matches
-app.get('/api/matches', requirePasscode, (req, res) => {
-  const matches = readJSON(MATCHES_FILE);
-  res.json(matches);
+app.get('/api/matches', requirePasscode, async (req, res) => {
+  const { data, error } = await supabase
+    .from('matches')
+    .select('*')
+    .order('date');
+
+  if (error) return res.status(500).json({ error: error.message });
+  res.json(data);
 });
 
 // Add a new match
-app.post('/api/matches', requirePasscode, (req, res) => {
+app.post('/api/matches', requirePasscode, async (req, res) => {
   const { player1Id, player2Id, sets, winnerId } = req.body;
 
-  // Validate required fields
   if (!player1Id || !player2Id || !sets || !winnerId) {
     return res.status(400).json({ error: 'Missing required fields' });
   }
 
-  // Validate sets format
   if (!Array.isArray(sets) || sets.length === 0) {
     return res.status(400).json({ error: 'Sets must be a non-empty array' });
   }
 
-  const matches = readJSON(MATCHES_FILE);
-  const newMatch = {
-    id: Date.now(),
-    player1Id,
-    player2Id,
-    sets, // Array of { player1Score, player2Score, tiebreak?: { player1Score, player2Score } }
-    winnerId,
-    date: new Date().toISOString()
-  };
+  const { data, error } = await supabase
+    .from('matches')
+    .insert([{
+      player1_id: player1Id,
+      player2_id: player2Id,
+      sets: sets,
+      winner_id: winnerId,
+      date: new Date().toISOString()
+    }])
+    .select()
+    .single();
 
-  matches.push(newMatch);
-  writeJSON(MATCHES_FILE, matches);
+  if (error) return res.status(500).json({ error: error.message });
 
-  res.status(201).json(newMatch);
+  // Return in the format frontend expects
+  res.status(201).json({
+    id: data.id,
+    player1Id: data.player1_id,
+    player2Id: data.player2_id,
+    sets: data.sets,
+    winnerId: data.winner_id,
+    date: data.date
+  });
 });
 
-// Delete a match (admin function)
-app.delete('/api/matches/:id', requirePasscode, (req, res) => {
+// Delete a match
+app.delete('/api/matches/:id', requirePasscode, async (req, res) => {
   const matchId = parseInt(req.params.id);
-  let matches = readJSON(MATCHES_FILE);
-  const index = matches.findIndex(m => m.id === matchId);
 
-  if (index === -1) {
-    return res.status(404).json({ error: 'Match not found' });
-  }
+  const { error } = await supabase
+    .from('matches')
+    .delete()
+    .eq('id', matchId);
 
-  matches.splice(index, 1);
-  writeJSON(MATCHES_FILE, matches);
-
+  if (error) return res.status(500).json({ error: error.message });
   res.json({ success: true });
 });
 
 // Get standings
-app.get('/api/standings', requirePasscode, (req, res) => {
-  const players = readJSON(PLAYERS_FILE);
-  const matches = readJSON(MATCHES_FILE);
+app.get('/api/standings', requirePasscode, async (req, res) => {
+  const { data: players, error: playersError } = await supabase
+    .from('players')
+    .select('*');
 
-  // Sort matches by date for streak calculation
-  const sortedMatches = [...matches].sort((a, b) => new Date(a.date) - new Date(b.date));
+  if (playersError) return res.status(500).json({ error: playersError.message });
 
-  // Calculate standings: 3 points per win, ranked by points then by matches played
+  const { data: matches, error: matchesError } = await supabase
+    .from('matches')
+    .select('*')
+    .order('date');
+
+  if (matchesError) return res.status(500).json({ error: matchesError.message });
+
+  // Calculate standings
   const standings = players.map(player => {
     const playerMatches = matches.filter(
-      m => m.player1Id === player.id || m.player2Id === player.id
+      m => m.player1_id === player.id || m.player2_id === player.id
     );
-    const wins = matches.filter(m => m.winnerId === player.id).length;
+    const wins = matches.filter(m => m.winner_id === player.id).length;
     const losses = playerMatches.length - wins;
 
-    // Calculate current win streak
+    // Calculate streak
     let streak = 0;
-    const playerMatchesSorted = sortedMatches.filter(
-      m => m.player1Id === player.id || m.player2Id === player.id
-    ).reverse();
-
+    const playerMatchesSorted = [...playerMatches].sort((a, b) =>
+      new Date(b.date) - new Date(a.date)
+    );
     for (const match of playerMatchesSorted) {
-      if (match.winnerId === player.id) {
+      if (match.winner_id === player.id) {
         streak++;
       } else {
         break;
       }
     }
 
-    // Calculate win rate
     const winRate = playerMatches.length > 0
       ? Math.round((wins / playerMatches.length) * 100)
       : 0;
@@ -176,7 +192,6 @@ app.get('/api/standings', requirePasscode, (req, res) => {
     };
   });
 
-  // Sort by points (desc), then by matches played (desc)
   standings.sort((a, b) => {
     if (b.points !== a.points) return b.points - a.points;
     return b.matchesPlayed - a.matchesPlayed;
@@ -187,5 +202,4 @@ app.get('/api/standings', requirePasscode, (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Tennis League API running on port ${PORT}`);
-  console.log(`Passcode: ${PASSCODE}`);
 });
